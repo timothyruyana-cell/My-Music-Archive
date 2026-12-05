@@ -1436,6 +1436,7 @@ footer {
         </div>
 
         <div class="modal-actions">
+            <button type="button" class="secondary-btn" onclick="resetContactInfo()">Reset Default</button>
             <button type="button" class="secondary-btn" onclick="closeContactModal()">Cancel</button>
             <button type="button" class="primary-btn" onclick="saveContactInfo()">Save Links</button>
         </div>
@@ -2310,23 +2311,14 @@ function saveContactInfo() {
     showToast("Contact links updated");
 }
 
-// KEYBOARD SHORTCUTS FOR MODALS AND SHEET MUSIC READER
-document.addEventListener("keydown", function(event) {
-    if (document.getElementById("editPieceModal").style.display === "flex") {
-        if (event.key === "Escape") closeEditModal();
-        if (event.key === "Enter") savePieceEdits();
-    } else if (document.getElementById("uploadModal").style.display === "flex") {
-        if (event.key === "Escape") closeUploadModal();
-        if (event.key === "Enter") confirmUpload();
-    } else if (document.getElementById("contactModal").style.display === "flex") {
-        if (event.key === "Escape") closeContactModal();
-        if (event.key === "Enter") saveContactInfo();
-    } else if (document.getElementById("preview").style.display === "flex") {
-        if (event.key === "Escape") closePreview();
-        if (event.key === "ArrowRight") changePage(1);
-        if (event.key === "ArrowLeft") changePage(-1);
-    }
-});
+function resetContactInfo() {
+    try {
+        localStorage.removeItem("musicArchiveContact");
+    } catch (e) {}
+    loadContactInfo();
+    closeContactModal();
+    showToast("Restored default contact links");
+}
 
 // PROFILE PHOTO UPLOAD & LOCALSTORAGE PERSISTENCE
 document.getElementById("profileInput").addEventListener("change", function(event) {
