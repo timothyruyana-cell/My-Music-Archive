@@ -1333,6 +1333,8 @@ footer {
                 <span>GitHub</span>
             </a>
         </div>
+
+        <button type="button" class="edit-links-btn" onclick="openContactModal()">✦ Update contact &amp; social links</button>
     </div>
 </section>
 
@@ -1344,6 +1346,40 @@ footer {
 <footer>
     © 2026 My Music Archive · Timothy Hansel Y. Ruyana · Curated with a love for music.
 </footer>
+
+<!-- CONTACT & SOCIAL LINKS MODAL -->
+<div class="modal-backdrop" id="contactModal" onclick="handleModalBackdrop(event, 'contactModal')">
+    <div class="modal-box">
+        <h3>Update Contact Info</h3>
+        <p class="modal-subtitle">Edits here apply to this browser; update PERMANENT_CONTACT in index.html &amp; push to GitHub for every device.</p>
+
+        <div class="form-group">
+            <label for="contactEmailInput">Email Address</label>
+            <input type="email" id="contactEmailInput" placeholder="you@example.com">
+        </div>
+
+        <div class="form-group">
+            <label for="instagramInput">Instagram URL</label>
+            <input type="url" id="instagramInput" placeholder="https://instagram.com/username">
+        </div>
+
+        <div class="form-group">
+            <label for="facebookInput">Facebook URL</label>
+            <input type="url" id="facebookInput" placeholder="https://facebook.com/username">
+        </div>
+
+        <div class="form-group">
+            <label for="githubInput">GitHub URL</label>
+            <input type="url" id="githubInput" placeholder="https://github.com/username">
+        </div>
+
+        <div class="modal-actions">
+            <button type="button" class="secondary-btn" onclick="resetContactInfo()">Reset Shared Default</button>
+            <button type="button" class="secondary-btn" onclick="closeContactModal()">Cancel</button>
+            <button type="button" class="primary-btn" onclick="saveContactInfo()">Save Links</button>
+        </div>
+    </div>
+</div>
 
 <!-- UPLOAD DETAILS MODAL -->
 <div class="modal-backdrop" id="uploadModal" onclick="handleModalBackdrop(event, 'uploadModal')">
@@ -2622,6 +2658,8 @@ document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
         if (document.getElementById("preview").style.display === "flex") {
             closePreview();
+        } else if (document.getElementById("contactModal").style.display === "flex") {
+            closeContactModal();
         } else if (document.getElementById("uploadModal").style.display === "flex") {
             closeUploadModal();
         } else if (document.getElementById("editPieceModal").style.display === "flex") {
@@ -2641,18 +2679,23 @@ document.addEventListener("keydown", (event) => {
 
 function handleModalBackdrop(event, modalId) {
     if (event.target.id === modalId) {
+        if (modalId === "contactModal") closeContactModal();
         if (modalId === "uploadModal") closeUploadModal();
         if (modalId === "editPieceModal") closeEditModal();
     }
 }
 
-// PERMANENT CONTACT & SOCIALS CONFIGURATION (EDIT DIRECTLY IN CODE BELOW)
+// SHARED CONTACT & SOCIALS ACROSS ALL DEVICES (EDIT PERMANENT_CONTACT & PUSH TO GITHUB)
+// Any change saved in the modal updates this browser's localStorage override;
+// to make a new contact appear on EVERY device automatically, update PERMANENT_CONTACT here and push index.html.
 const PERMANENT_CONTACT = {
     email: "timothyruyana@example.com",
     instagram: "https://instagram.com/your_username",
     facebook: "https://facebook.com/your_username",
     github: "https://github.com/your_username"
 };
+
+const CONTACT_OVERRIDE_KEY = "MY_MUSIC_ARCHIVE_CONTACT_OVERRIDE_V1";
 
 function normalizeExternalUrl(rawUrl, fallbackUrl) {
     const cleaned = (rawUrl || "").trim();
@@ -2661,10 +2704,30 @@ function normalizeExternalUrl(rawUrl, fallbackUrl) {
     return `https://${cleaned}`;
 }
 
-function applyPermanentContactInfo() {
+function getEffectiveContactInfo() {
+    const base = { ...PERMANENT_CONTACT };
+    try {
+        const raw = localStorage.getItem(CONTACT_OVERRIDE_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === "object") {
+                return {
+                    email: typeof parsed.email === "string" && parsed.email.trim() ? parsed.email.trim() : base.email,
+                    instagram: typeof parsed.instagram === "string" && parsed.instagram.trim() ? parsed.instagram.trim() : base.instagram,
+                    facebook: typeof parsed.facebook === "string" && parsed.facebook.trim() ? parsed.facebook.trim() : base.facebook,
+                    github: typeof parsed.github === "string" && parsed.github.trim() ? parsed.github.trim() : base.github
+                };
+            }
+        }
+    } catch (_) {}
+    return base;
+}
+
+function applyContactInfo(info) {
+    const data = info || getEffectiveContactInfo();
     const emailBox = document.getElementById("emailDisplayBox");
     const emailLink = document.getElementById("contactEmailLink");
-    const cleanEmail = (PERMANENT_CONTACT.email || "").trim();
+    const cleanEmail = (data.email || "").trim();
 
     if (emailBox && emailLink) {
         if (cleanEmail) {
@@ -2680,9 +2743,52 @@ function applyPermanentContactInfo() {
     const fb = document.getElementById("facebookLink");
     const gh = document.getElementById("githubLink");
 
-    if (ig) ig.href = normalizeExternalUrl(PERMANENT_CONTACT.instagram, "https://instagram.com");
-    if (fb) fb.href = normalizeExternalUrl(PERMANENT_CONTACT.facebook, "https://facebook.com");
-    if (gh) gh.href = normalizeExternalUrl(PERMANENT_CONTACT.github, "https://github.com");
+    if (ig) ig.href = normalizeExternalUrl(data.instagram, "https://instagram.com");
+    if (fb) fb.href = normalizeExternalUrl(data.facebook, "https://facebook.com");
+    if (gh) gh.href = normalizeExternalUrl(data.github, "https://github.com");
+}
+
+function openContactModal() {
+    const current = getEffectiveContactInfo();
+    document.getElementById("contactEmailInput").value = current.email || "";
+    document.getElementById("instagramInput").value = current.instagram || "";
+    document.getElementById("facebookInput").value = current.facebook || "";
+    document.getElementById("githubInput").value = current.github || "";
+    document.getElementById("contactModal").style.display = "flex";
+    setTimeout(() => {
+        const emailEl = document.getElementById("contactEmailInput");
+        if (emailEl) emailEl.focus();
+    }, 40);
+}
+
+function closeContactModal() {
+    document.getElementById("contactModal").style.display = "none";
+}
+
+function saveContactInfo() {
+    const updated = {
+        email: (document.getElementById("contactEmailInput").value || "").trim(),
+        instagram: normalizeExternalUrl(document.getElementById("instagramInput").value, PERMANENT_CONTACT.instagram),
+        facebook: normalizeExternalUrl(document.getElementById("facebookInput").value, PERMANENT_CONTACT.facebook),
+        github: normalizeExternalUrl(document.getElementById("githubInput").value, PERMANENT_CONTACT.github)
+    };
+
+    try {
+        localStorage.setItem(CONTACT_OVERRIDE_KEY, JSON.stringify(updated));
+    } catch (_) {}
+
+    applyContactInfo(updated);
+    closeContactModal();
+    showToast("Saved for this browser — update PERMANENT_CONTACT in code for all devices");
+}
+
+function resetContactInfo() {
+    try {
+        localStorage.removeItem(CONTACT_OVERRIDE_KEY);
+    } catch (_) {}
+    applyContactInfo(PERMANENT_CONTACT);
+    closeContactModal();
+    showToast("Reverted to shared site-wide contact info");
 }
 
 // PROFILE PHOTO UPLOAD & LOCALSTORAGE PERSISTENCE
@@ -2739,7 +2845,7 @@ dropArea.addEventListener("drop", event => {
     openUploadModal(droppedFiles);
 });
 
-applyPermanentContactInfo();
+applyContactInfo();
 </script>
 
 </body>
