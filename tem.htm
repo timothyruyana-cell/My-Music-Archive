@@ -74,9 +74,14 @@ body {
 }
 
 .reveal {
+    opacity: 1;
+    transform: translateY(0);
+    transition: opacity 0.65s cubic-bezier(0.22, 1, 0.36, 1), transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.reveal.reveal-pending {
     opacity: 0;
-    transform: translateY(24px);
-    transition: opacity 0.7s cubic-bezier(0.22, 1, 0.36, 1), transform 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+    transform: translateY(20px);
 }
 
 .reveal.visible {
@@ -1171,7 +1176,6 @@ footer {
         <h1>A Life Filled With <span>Music.</span></h1>
 
         <p>
-            As Saint-Saëns said, "To be an artist is to never stop learning."
             Hello! I'm <strong>Timothy Hansel Y. Ruyana</strong>, a student
             with a deep appreciation for music and composition.
             This archive is where I curate and preserve the sheet music,
@@ -1286,11 +1290,11 @@ footer {
 
 <!-- QUOTE BANNER -->
 <section class="quote reveal">
-    <h2>“The aim and final end of all music should be none other than the glory of God and the refreshment of the soul.”</h2>
+    <h2>“Where words fail, music speaks.”</h2>
     <p>
-       -Johann Sebastian Bach
-   </p>
-        
+        Every melody carries a story, and every composition is worth preserving.
+        <br>Welcome to my personal corner of music.
+    </p>
 </section>
 
 <!-- CORRESPONDENCE & CONTACT SECTION -->
@@ -1485,24 +1489,89 @@ window.addEventListener("scroll", () => {
 const revealObserver = new IntersectionObserver((entries) => {
     entries.forEach(entry => {
         if (entry.isIntersecting) {
+            entry.target.classList.remove("reveal-pending");
             entry.target.classList.add("visible");
             revealObserver.unobserve(entry.target);
         }
     });
-}, { threshold: 0.12 });
+}, { threshold: 0.05 });
 
-document.querySelectorAll(".reveal").forEach(el => revealObserver.observe(el));
+document.querySelectorAll(".reveal").forEach(el => {
+    const rect = el.getBoundingClientRect();
+    if (rect.top >= window.innerHeight * 0.95) {
+        el.classList.add("reveal-pending");
+        revealObserver.observe(el);
+    } else {
+        el.classList.add("visible");
+    }
+});
 
-// INDEXEDDB STORAGE FOR MUSICAL PIECES
+// Fallback so no section ever remains stuck invisible on iOS Safari or short viewports
+setTimeout(() => {
+    document.querySelectorAll(".reveal").forEach(el => {
+        el.classList.remove("reveal-pending");
+        el.classList.add("visible");
+    });
+}, 800);
+
+// INDEXEDDB STORAGE FOR MUSICAL PIECES WITH STALL & BLOCKED RECOVERY
 let db = null;
 let dbReadyPromise = null;
 const VALID_CATEGORIES = ["Hymns", "Christmas", "Classical", "Piano", "Organ", "Others"];
 
-function openMusicDatabase() {
-    if (db) return Promise.resolve(db);
+function resetDatabaseConnection() {
+    if (db) {
+        try { db.close(); } catch (e) {}
+    }
+    db = null;
+    dbReadyPromise = null;
+}
+
+function openMusicDatabase(forceFresh = false) {
+    if (forceFresh) {
+        resetDatabaseConnection();
+    }
+    if (db) {
+        try {
+            // Verify connection is still usable by checking objectStoreNames
+            if (db.objectStoreNames && db.objectStoreNames.contains("music")) {
+                return Promise.resolve(db);
+            }
+        } catch (e) {
+            resetDatabaseConnection();
+        }
+    }
     if (dbReadyPromise) return dbReadyPromise;
 
     dbReadyPromise = new Promise((resolve, reject) => {
+        let settled = false;
+        const finishResolve = (database) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(stallTimer);
+            db = database;
+            db.onversionchange = () => {
+                resetDatabaseConnection();
+            };
+            db.onclose = () => {
+                resetDatabaseConnection();
+            };
+            resolve(db);
+        };
+
+        const finishReject = (err) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(stallTimer);
+            resetDatabaseConnection();
+            reject(err);
+        };
+
+        // Guard against stalled IndexedDB open calls on iOS Safari
+        const stallTimer = setTimeout(() => {
+            finishReject(new Error("IndexedDB open timed out"));
+        }, 4500);
+
         try {
             const req = indexedDB.open("MyMusicArchive", 2);
 
@@ -1513,18 +1582,22 @@ function openMusicDatabase() {
                 }
             };
 
+            req.onblocked = function() {
+                // Another tab/connection holds an older version; close stale handle if possible
+                if (db) {
+                    try { db.close(); } catch (e) {}
+                }
+            };
+
             req.onsuccess = function(event) {
-                db = event.target.result;
-                resolve(db);
+                finishResolve(event.target.result);
             };
 
             req.onerror = function() {
-                dbReadyPromise = null;
-                reject(req.error || new Error("Unable to open image storage."));
+                finishReject(req.error || new Error("Unable to open image storage."));
             };
         } catch (err) {
-            dbReadyPromise = null;
-            reject(err);
+            finishReject(err);
         }
     });
 
@@ -1561,233 +1634,209 @@ async function readFilesAsDataUrls(fileList) {
 function savePiece(piece) {
     return openMusicDatabase().then(database => {
         return new Promise((resolve, reject) => {
-            const transaction = database.transaction("music", "readwrite");
-            transaction.objectStore("music").put(piece);
-            transaction.oncomplete = () => resolve();
-            transaction.onerror = () => reject(transaction.error);
-            transaction.onabort = () => reject(transaction.error);
+            try {
+                const transaction = database.transaction("music", "readwrite");
+                transaction.objectStore("music").put(piece);
+                transaction.oncomplete = () => resolve();
+                transaction.onerror = () => reject(transaction.error);
+                transaction.onabort = () => reject(transaction.error);
+            } catch (err) {
+                resetDatabaseConnection();
+                reject(err);
+            }
         });
     });
 }
 
-// LOAD ALL PIECES FROM INDEXEDDB
-function loadPieces() {
-    return openMusicDatabase().then(database => {
+// LOAD ALL PIECES FROM INDEXEDDB WITH AUTOMATIC SINGLE RETRY ON STALE CONNECTION
+function loadPieces(attempt = 1) {
+    return openMusicDatabase(attempt > 1).then(database => {
         return new Promise((resolve, reject) => {
-            const transaction = database.transaction("music", "readonly");
-            const store = transaction.objectStore("music");
-            const getAll = store.getAll();
-
-            getAll.onsuccess = function() {
-                pieces = (getAll.result || []).map(item => {
-                    const normalizedPages = Array.isArray(item.pages) && item.pages.length > 0
-                        ? item.pages
-                        : (item.data ? [item.data] : []);
-                    return {
-                        ...item,
-                        pages: normalizedPages
-                    };
-                });
-                renderGallery();
-
-                // Keep active sheet music reader synchronized if open
-                if (activePieceId !== null) {
-                    const updated = pieces.find(p => p.id === activePieceId);
-                    if (updated && updated.pages.length > 0) {
-                        if (activePageIndex >= updated.pages.length) {
-                            activePageIndex = updated.pages.length - 1;
-                        }
-                        updatePreviewUI();
-                    } else {
-                        closePreview();
-                    }
+            let done = false;
+            const readTimer = setTimeout(() => {
+                if (!done) {
+                    done = true;
+                    reject(new Error("IndexedDB read timed out"));
                 }
-                resolve();
-            };
+            }, 4000);
 
-            getAll.onerror = function() {
-                reject(getAll.error);
-            };
+            try {
+                const transaction = database.transaction("music", "readonly");
+                const store = transaction.objectStore("music");
+                const getAll = store.getAll();
+
+                getAll.onsuccess = function() {
+                    if (done) return;
+                    done = true;
+                    clearTimeout(readTimer);
+
+                    pieces = (getAll.result || []).map(item => {
+                        const normalizedPages = Array.isArray(item.pages) && item.pages.length > 0
+                            ? item.pages
+                            : (item.data ? [item.data] : []);
+                        return {
+                            ...item,
+                            pages: normalizedPages
+                        };
+                    });
+                    renderGallery();
+
+                    // Keep active sheet music reader synchronized if open
+                    if (activePieceId !== null) {
+                        const updated = pieces.find(p => p.id === activePieceId);
+                        if (updated && updated.pages.length > 0) {
+                            if (activePageIndex >= updated.pages.length) {
+                                activePageIndex = updated.pages.length - 1;
+                            }
+                            updatePreviewUI();
+                        } else {
+                            closePreview();
+                        }
+                    }
+                    resolve(pieces);
+                };
+
+                getAll.onerror = function() {
+                    if (done) return;
+                    done = true;
+                    clearTimeout(readTimer);
+                    reject(getAll.error);
+                };
+
+                transaction.onabort = function() {
+                    if (done) return;
+                    done = true;
+                    clearTimeout(readTimer);
+                    reject(transaction.error || new Error("Transaction aborted"));
+                };
+            } catch (err) {
+                if (!done) {
+                    done = true;
+                    clearTimeout(readTimer);
+                    resetDatabaseConnection();
+                    reject(err);
+                }
+            }
         });
-    }).catch(err => {
+    }).catch(async err => {
+        if (attempt < 2) {
+            return loadPieces(attempt + 1);
+        }
         console.error("Error loading collection:", err);
-        showToast("Unable to read saved collection");
+        renderGallery();
+        showToast("Unable to read saved collection — tap refresh or try again");
     });
 }
 
-openMusicDatabase()
-    .then(() => loadPieces())
-    .catch(err => {
-        console.error("Database initialization failed:", err);
-        showToast("Storage unavailable in this browser");
+// ESCAPE HTML FOR SAFE RENDERING IN GALLERY CARDS
+function escapeHtml(value) {
+    return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+// RENDER THE FILTERED REPERTOIRE GALLERY AND UPDATE PIECE COUNTER
+function renderGallery() {
+    const gallery = document.getElementById("gallery");
+    const counter = document.getElementById("pieceCounter");
+    const searchInput = document.getElementById("searchInput");
+
+    if (!gallery) return;
+
+    const query = (searchInput ? searchInput.value : "").trim().toLowerCase();
+    const filtered = pieces.filter(piece => {
+        const matchesCategory = currentCategory === "All" || piece.category === currentCategory;
+        if (!matchesCategory) return false;
+        if (!query) return true;
+        const titleMatch = (piece.title || "").toLowerCase().includes(query);
+        const categoryMatch = (piece.category || "").toLowerCase().includes(query);
+        return titleMatch || categoryMatch;
     });
 
-// EXPORT COLLECTION TO A JSON BACKUP FILE
-function exportArchiveBackup() {
-    try {
-        if (!pieces || pieces.length === 0) {
-            showToast("No musical pieces to export yet");
-            return;
-        }
-
-        const backupPayload = {
-            app: "MyMusicArchive",
-            version: 2,
-            exportedAt: new Date().toISOString(),
-            owner: "Timothy Hansel Y. Ruyana",
-            pieces: pieces.map(item => ({
-                id: item.id,
-                title: item.title || "Untitled Piece",
-                category: VALID_CATEGORIES.includes(item.category) ? item.category : "Others",
-                date: item.date || new Date().toLocaleDateString(),
-                pages: Array.isArray(item.pages) ? item.pages : (item.data ? [item.data] : [])
-            }))
-        };
-
-        const jsonString = JSON.stringify(backupPayload, null, 2);
-        const blob = new Blob([jsonString], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-
-        const dateStamp = new Date().toISOString().slice(0, 10);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = `my-music-archive-backup-${dateStamp}.json`;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-
-        showToast(`Exported ${pieces.length} ${pieces.length === 1 ? "piece" : "pieces"} to JSON`);
-    } catch (err) {
-        console.error("Export failed:", err);
-        showToast("Could not export backup file");
+    if (counter) {
+        const count = pieces.length;
+        counter.textContent = `${count} ${count === 1 ? "piece" : "pieces"}`;
     }
-}
 
-// TRIGGER BACKUP FILE SELECTION
-function triggerImportBackup() {
-    document.getElementById("backupFileInput").click();
-}
-
-// IMPORT COLLECTION FROM A JSON BACKUP FILE (HANDLES DUPLICATE IDS SAFELY)
-document.getElementById("backupFileInput").addEventListener("change", async function(event) {
-    const file = event.target.files[0];
-    event.target.value = "";
-    if (!file) return;
-
-    try {
-        const text = await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result);
-            reader.onerror = () => reject(reader.error);
-            reader.readAsText(file);
-        });
-
-        const parsed = JSON.parse(text);
-        const rawList = Array.isArray(parsed)
-            ? parsed
-            : (parsed && Array.isArray(parsed.pieces) ? parsed.pieces : null);
-
-        if (!rawList) {
-            showToast("Invalid backup file format");
-            return;
-        }
-
-        // Collect existing IDs and titles to avoid accidental ID collisions or duplicate imports
-        const existingIds = new Set(pieces.map(p => String(p.id)));
-        const existingSignatures = new Set(
-            pieces.map(p => `${(p.title || "").trim().toLowerCase()}|${(p.pages || []).length}`)
-        );
-
-        let importedCount = 0;
-        let skippedCount = 0;
-        let saltCounter = 1;
-
-        for (const item of rawList) {
-            if (!item || typeof item !== "object") {
-                skippedCount++;
-                continue;
-            }
-
-            const pages = Array.isArray(item.pages) && item.pages.length > 0
-                ? item.pages.filter(p => typeof p === "string" && p.startsWith("data:image/"))
-                : (typeof item.data === "string" && item.data.startsWith("data:image/") ? [item.data] : []);
-
-            if (pages.length === 0) {
-                skippedCount++;
-                continue;
-            }
-
-            const cleanTitle = typeof item.title === "string" && item.title.trim()
-                ? item.title.trim()
-                : "Untitled Piece";
-            const cleanCategory = VALID_CATEGORIES.includes(item.category)
-                ? item.category
-                : "Others";
-            const cleanDate = typeof item.date === "string" && item.date.trim()
-                ? item.date.trim()
-                : new Date().toLocaleDateString();
-
-            const signature = `${cleanTitle.toLowerCase()}|${pages.length}`;
-            const rawIdStr = item.id !== undefined && item.id !== null ? String(item.id) : "";
-
-            // If exact same ID and title+pageCount already exists, skip duplicate safely
-            if (rawIdStr && existingIds.has(rawIdStr) && existingSignatures.has(signature)) {
-                skippedCount++;
-                continue;
-            }
-
-            // Ensure unique ID so IndexedDB never throws a key/put conflict
-            let uniqueId = item.id !== undefined && item.id !== null ? item.id : (Date.now() + Math.random());
-            while (existingIds.has(String(uniqueId))) {
-                uniqueId = `${String(item.id)}_imp_${Date.now()}_${saltCounter++}`;
-            }
-
-            const normalizedPiece = {
-                id: uniqueId,
-                title: cleanTitle,
-                category: cleanCategory,
-                date: cleanDate,
-                pages: pages
-            };
-
-            await savePiece(normalizedPiece);
-            existingIds.add(String(uniqueId));
-            existingSignatures.add(signature);
-            importedCount++;
-        }
-
-        await loadPieces();
-
-        if (importedCount > 0 && skippedCount > 0) {
-            showToast(`Imported ${importedCount} ${importedCount === 1 ? "piece" : "pieces"} (${skippedCount} duplicate skipped)`);
-        } else if (importedCount > 0) {
-            showToast(`Imported ${importedCount} ${importedCount === 1 ? "piece" : "pieces"} into archive`);
+    if (filtered.length === 0) {
+        if (pieces.length === 0) {
+            gallery.innerHTML = `
+                <div class="empty-state">
+                    <strong>Your collection starts here ♪</strong>
+                    Upload your first sheet music image to get started!
+                </div>
+            `;
         } else {
-            showToast("No new pieces found to import");
+            gallery.innerHTML = `
+                <div class="empty-state">
+                    <strong>No matching pieces found ♪</strong>
+                    Try clearing your search or selecting another category.
+                </div>
+            `;
         }
-    } catch (err) {
-        console.error("Backup import failed:", err);
-        showToast("Failed to import backup — check JSON file");
+        return;
     }
+
+    gallery.innerHTML = filtered.map(piece => {
+        const pages = Array.isArray(piece.pages) && piece.pages.length > 0 ? piece.pages : [];
+        const thumbSrc = pages[0] || "";
+        const pageCount = pages.length;
+        const badgeText = pageCount > 1 ? `${pageCount} pages` : "1 page";
+        const safeTitle = escapeHtml(piece.title || "Untitled Piece");
+        const safeCategory = escapeHtml(piece.category || "Others");
+        const safeDate = escapeHtml(piece.date || "");
+
+        return `
+            <article class="music-card" data-id="${escapeHtml(piece.id)}">
+                <div class="card-thumb" onclick="openPreview('${escapeHtml(piece.id)}', 0)">
+                    ${thumbSrc ? `<img src="${thumbSrc}" alt="${safeTitle}">` : ""}
+                    <span class="page-badge">${badgeText}</span>
+                </div>
+                <div class="music-info">
+                    <h4>${safeTitle}</h4>
+                    <p>${safeCategory}${safeDate ? ` · ${safeDate}` : ""}</p>
+                    <div class="music-actions">
+                        <button type="button" onclick="openPreview('${escapeHtml(piece.id)}', 0)">Read</button>
+                        <button type="button" onclick="openEditModal('${escapeHtml(piece.id)}')">Edit</button>
+                        <button type="button" onclick="triggerAddPages('${escapeHtml(piece.id)}')">+ Pages</button>
+                        <button type="button" class="delete-btn" onclick="deletePiece('${escapeHtml(piece.id)}')">Delete</button>
+                    </div>
+                </div>
+            </article>
+        `;
+    }).join("");
+}
+
+// CATEGORY FILTER BUTTON LISTENERS
+document.querySelectorAll(".category").forEach(btn => {
+    btn.addEventListener("click", () => {
+        document.querySelectorAll(".category").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        currentCategory = btn.getAttribute("data-category") || "All";
+        renderGallery();
+    });
 });
 
-// NEW PIECE UPLOAD FLOW
-document.getElementById("fileInput").addEventListener("change", function(event) {
-    const files = Array.from(event.target.files).filter(f => f.type && f.type.startsWith("image/"));
-    event.target.value = "";
-    if (files.length === 0) return;
+// UPLOAD MODAL & MULTI-PAGE SCORE CREATION
+function openUploadModal(files) {
+    pendingFiles = Array.from(files || []).filter(f => f.type && f.type.startsWith("image/"));
+    if (pendingFiles.length === 0) {
+        showToast("Please select one or more image files");
+        return;
+    }
 
-    files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-    pendingFiles = files;
-
-    const defaultName = files[0].name.replace(/\.[^/.]+$/, "");
-    document.getElementById("pieceTitleInput").value = defaultName;
+    const firstName = pendingFiles[0].name.replace(/\.[^/.]+$/, "").replace(/[-_]+/g, " ").trim();
     document.getElementById("modalFileCount").textContent =
-        `${files.length} ${files.length === 1 ? "page" : "pages"} selected for this piece`;
+        `${pendingFiles.length} ${pendingFiles.length === 1 ? "page" : "pages"} selected`;
+    document.getElementById("pieceTitleInput").value = firstName;
+    document.getElementById("pieceCategoryInput").value =
+        VALID_CATEGORIES.includes(currentCategory) ? currentCategory : "Others";
     document.getElementById("uploadModal").style.display = "flex";
-    document.getElementById("pieceTitleInput").focus();
-});
+    setTimeout(() => document.getElementById("pieceTitleInput").focus(), 40);
+}
 
 function closeUploadModal() {
     document.getElementById("uploadModal").style.display = "none";
@@ -1795,55 +1844,102 @@ function closeUploadModal() {
 }
 
 async function confirmUpload() {
-    if (pendingFiles.length === 0) return;
+    const confirmBtn = document.getElementById("confirmUploadBtn");
+    const titleInput = document.getElementById("pieceTitleInput");
+    const categoryInput = document.getElementById("pieceCategoryInput");
+    const title = (titleInput.value || "").trim() || "Untitled Piece";
+    const category = VALID_CATEGORIES.includes(categoryInput.value) ? categoryInput.value : "Others";
 
-    const saveBtn = document.getElementById("confirmUploadBtn");
-    const title = document.getElementById("pieceTitleInput").value.trim() || "Untitled Piece";
-    const category = document.getElementById("pieceCategoryInput").value;
+    if (pendingFiles.length === 0) {
+        closeUploadModal();
+        return;
+    }
 
+    confirmBtn.disabled = true;
     try {
-        saveBtn.disabled = true;
         const pages = await readFilesAsDataUrls(pendingFiles);
-
         if (pages.length === 0) {
-            showToast("No valid image files found");
+            showToast("No valid images could be read");
             return;
         }
 
         const newPiece = {
-            id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-            title: title,
-            category: category,
-            date: new Date().toLocaleDateString(),
-            pages: pages
+            id: `piece_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            title,
+            category,
+            date: new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
+            pages
         };
 
         await savePiece(newPiece);
         closeUploadModal();
         await loadPieces();
-        showToast(`Added "${title}" to your archive`);
+        showToast(`Saved "${title}" (${pages.length} ${pages.length === 1 ? "page" : "pages"})`);
     } catch (err) {
-        console.error("Failed to save piece:", err);
-        showToast("Could not save piece — image may be too large");
+        console.error("Failed to save sheet music:", err);
+        showToast("Could not save sheet music — check storage or image size");
     } finally {
-        saveBtn.disabled = false;
+        confirmBtn.disabled = false;
     }
 }
 
-// EDIT EXISTING PIECE (TITLE & CATEGORY)
-function openEditModal(pieceId) {
+document.getElementById("fileInput").addEventListener("change", function(event) {
+    const selected = event.target.files;
+    event.target.value = "";
+    if (selected && selected.length > 0) {
+        openUploadModal(selected);
+    }
+});
+
+// ADD MORE PAGES TO AN EXISTING PIECE
+function triggerAddPages(pieceId) {
+    const target = pieces.find(p => p.id === pieceId);
+    if (!target) return;
+    targetPieceIdForNewPages = pieceId;
+    const addInput = document.getElementById("addPagesInput");
+    addInput.value = "";
+    addInput.click();
+}
+
+document.getElementById("addPagesInput").addEventListener("change", async function(event) {
+    const files = event.target.files;
+    event.target.value = "";
+    const pieceId = targetPieceIdForNewPages;
+    targetPieceIdForNewPages = null;
+
+    if (!pieceId || !files || files.length === 0) return;
     const piece = pieces.find(p => p.id === pieceId);
     if (!piece) return;
 
+    try {
+        const newPages = await readFilesAsDataUrls(files);
+        if (newPages.length === 0) {
+            showToast("Please choose valid image files");
+            return;
+        }
+        const updatedPiece = {
+            ...piece,
+            pages: [...(piece.pages || []), ...newPages]
+        };
+        await savePiece(updatedPiece);
+        await loadPieces();
+        showToast(`Added ${newPages.length} ${newPages.length === 1 ? "page" : "pages"} to "${piece.title}"`);
+    } catch (err) {
+        console.error("Failed to add pages:", err);
+        showToast("Could not add pages");
+    }
+});
+
+// EDIT PIECE DETAILS MODAL
+function openEditModal(pieceId) {
+    const piece = pieces.find(p => p.id === pieceId);
+    if (!piece) return;
     editingPieceId = pieceId;
-    document.getElementById("editTitleInput").value = piece.title;
-    document.getElementById("editCategoryInput").value = VALID_CATEGORIES.includes(piece.category)
-        ? piece.category
-        : "Others";
+    document.getElementById("editTitleInput").value = piece.title || "";
+    document.getElementById("editCategoryInput").value =
+        VALID_CATEGORIES.includes(piece.category) ? piece.category : "Others";
     document.getElementById("editPieceModal").style.display = "flex";
-    const input = document.getElementById("editTitleInput");
-    input.focus();
-    input.select();
+    setTimeout(() => document.getElementById("editTitleInput").focus(), 40);
 }
 
 function closeEditModal() {
@@ -1852,176 +1948,194 @@ function closeEditModal() {
 }
 
 async function savePieceEdits() {
-    if (editingPieceId === null) return;
-
+    if (!editingPieceId) return;
     const piece = pieces.find(p => p.id === editingPieceId);
-    if (!piece) return;
-
-    const newTitle = document.getElementById("editTitleInput").value.trim() || "Untitled Piece";
-    const newCategory = document.getElementById("editCategoryInput").value;
-    const saveBtn = document.getElementById("saveEditBtn");
-
-    try {
-        saveBtn.disabled = true;
-        const updatedPiece = {
-            ...piece,
-            title: newTitle,
-            category: newCategory
-        };
-
-        await savePiece(updatedPiece);
+    if (!piece) {
         closeEditModal();
-        await loadPieces();
-        showToast(`Updated "${newTitle}"`);
-    } catch (err) {
-        console.error("Failed to update piece:", err);
-        showToast("Could not save your edits");
-    } finally {
-        saveBtn.disabled = false;
-    }
-}
-
-// APPEND EXTRA PAGES TO AN EXISTING PIECE
-function triggerAddPages(pieceId) {
-    targetPieceIdForNewPages = pieceId;
-    document.getElementById("addPagesInput").click();
-}
-
-document.getElementById("addPagesInput").addEventListener("change", async function(event) {
-    const files = Array.from(event.target.files).filter(f => f.type && f.type.startsWith("image/"));
-    event.target.value = "";
-    if (files.length === 0 || targetPieceIdForNewPages === null) return;
-
-    try {
-        files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-        const newPages = await readFilesAsDataUrls(files);
-
-        const piece = pieces.find(p => p.id === targetPieceIdForNewPages);
-        if (piece && newPages.length > 0) {
-            const updatedPiece = {
-                ...piece,
-                pages: piece.pages.concat(newPages)
-            };
-            await savePiece(updatedPiece);
-            await loadPieces();
-            showToast(`Added ${newPages.length} ${newPages.length === 1 ? "page" : "pages"} to "${piece.title}"`);
-        }
-    } catch (err) {
-        console.error("Failed to add pages:", err);
-        showToast("Could not add pages");
-    } finally {
-        targetPieceIdForNewPages = null;
-    }
-});
-
-// RENDER GALLERY CARDS
-function renderGallery() {
-    const gallery = document.getElementById("gallery");
-    const search = document.getElementById("searchInput").value.toLowerCase();
-    const counter = document.getElementById("pieceCounter");
-    gallery.innerHTML = "";
-
-    const filtered = pieces.filter(item => {
-        const matchesCategory = currentCategory === "All" || item.category === currentCategory;
-        const matchesSearch = item.title.toLowerCase().includes(search) ||
-                              (item.category && item.category.toLowerCase().includes(search));
-        return matchesCategory && matchesSearch;
-    });
-
-    counter.textContent = `${filtered.length} ${filtered.length === 1 ? "piece" : "pieces"}`;
-
-    if (filtered.length === 0) {
-        gallery.innerHTML = `
-            <div class="empty-state">
-                <strong>No sheet music found.</strong>
-                Try another category, adjust your search, or upload a new musical piece!
-            </div>`;
         return;
     }
 
-    filtered.forEach((item, index) => {
-        const pageCount = item.pages.length;
+    const updatedTitle = (document.getElementById("editTitleInput").value || "").trim() || "Untitled Piece";
+    const selectedCategory = document.getElementById("editCategoryInput").value;
+    const updatedCategory = VALID_CATEGORIES.includes(selectedCategory) ? selectedCategory : "Others";
 
-        const card = document.createElement("div");
-        card.className = "music-card";
-        card.style.animationDelay = `${Math.min(index * 0.04, 0.35)}s`;
-
-        const thumb = document.createElement("div");
-        thumb.className = "card-thumb";
-        thumb.onclick = () => openPreview(item.id, 0);
-
-        const img = document.createElement("img");
-        img.src = item.pages[0];
-        img.alt = item.title;
-
-        const badge = document.createElement("span");
-        badge.className = "page-badge";
-        badge.textContent = `${pageCount} ${pageCount === 1 ? "page" : "pages"}`;
-
-        thumb.append(img, badge);
-
-        const info = document.createElement("div");
-        info.className = "music-info";
-
-        const title = document.createElement("h4");
-        title.textContent = item.title;
-
-        const details = document.createElement("p");
-        details.textContent = `${item.category} · ${item.date}`;
-
-        const actions = document.createElement("div");
-        actions.className = "music-actions";
-
-        const viewBtn = document.createElement("button");
-        viewBtn.type = "button";
-        viewBtn.textContent = pageCount > 1 ? `Read (${pageCount})` : "View";
-        viewBtn.onclick = () => openPreview(item.id, 0);
-
-        const editBtn = document.createElement("button");
-        editBtn.type = "button";
-        editBtn.textContent = "Edit";
-        editBtn.onclick = () => openEditModal(item.id);
-
-        const addPageBtn = document.createElement("button");
-        addPageBtn.type = "button";
-        addPageBtn.textContent = "+ Pages";
-        addPageBtn.onclick = () => triggerAddPages(item.id);
-
-        const removeBtn = document.createElement("button");
-        removeBtn.type = "button";
-        removeBtn.className = "delete-btn";
-        removeBtn.textContent = "Delete";
-        removeBtn.onclick = () => deletePiece(item.id);
-
-        actions.append(viewBtn, editBtn, addPageBtn, removeBtn);
-        info.append(title, details, actions);
-        card.append(thumb, info);
-        gallery.appendChild(card);
-    });
-}
-
-// DELETE ENTIRE PIECE
-function deletePiece(id) {
-    openMusicDatabase().then(database => {
-        const transaction = database.transaction("music", "readwrite");
-        transaction.objectStore("music").delete(id);
-        transaction.oncomplete = () => {
-            loadPieces();
-            showToast("Piece removed from archive");
+    try {
+        const updatedPiece = {
+            ...piece,
+            title: updatedTitle,
+            category: updatedCategory
         };
-    }).catch(err => {
-        console.error("Delete failed:", err);
-        showToast("Could not delete piece");
-    });
+        await savePiece(updatedPiece);
+        closeEditModal();
+        await loadPieces();
+        showToast("Piece details updated");
+    } catch (err) {
+        console.error("Failed to update piece:", err);
+        showToast("Could not update piece details");
+    }
 }
 
-// CATEGORY FILTER BUTTONS
-document.querySelectorAll(".category").forEach(button => {
-    button.addEventListener("click", function() {
-        document.querySelectorAll(".category").forEach(btn => btn.classList.remove("active"));
-        this.classList.add("active");
-        currentCategory = this.dataset.category;
+// DELETE A PIECE FROM INDEXEDDB
+async function deletePiece(pieceId) {
+    const piece = pieces.find(p => p.id === pieceId);
+    if (!piece) return;
+
+    try {
+        await openMusicDatabase().then(database => {
+            return new Promise((resolve, reject) => {
+                const transaction = database.transaction("music", "readwrite");
+                transaction.objectStore("music").delete(pieceId);
+                transaction.oncomplete = () => resolve();
+                transaction.onerror = () => reject(transaction.error);
+                transaction.onabort = () => reject(transaction.error);
+            });
+        });
+        if (activePieceId === pieceId) {
+            closePreview();
+        }
+        await loadPieces();
+        showToast(`Deleted "${piece.title}"`);
+    } catch (err) {
+        console.error("Failed to delete piece:", err);
+        showToast("Could not delete piece");
+    }
+}
+
+// EXPORT & IMPORT JSON BACKUP FOR CROSS-DEVICE SYNC
+function exportArchiveBackup() {
+    try {
+        const payload = {
+            archive: "MyMusicArchive",
+            version: 2,
+            exportedAt: new Date().toISOString(),
+            pieces
+        };
+        const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        const dateStamp = new Date().toISOString().slice(0, 10);
+        link.href = url;
+        link.download = `my-music-archive-backup-${dateStamp}.json`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        showToast(`Exported ${pieces.length} ${pieces.length === 1 ? "piece" : "pieces"}`);
+    } catch (err) {
+        console.error("Export failed:", err);
+        showToast("Could not export backup");
+    }
+}
+
+function triggerImportBackup() {
+    const input = document.getElementById("backupFileInput");
+    input.value = "";
+    input.click();
+}
+
+document.getElementById("backupFileInput").addEventListener("change", async function(event) {
+    const file = event.target.files && event.target.files[0];
+    event.target.value = "";
+    if (!file) return;
+
+    try {
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        const rawList = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.pieces) ? parsed.pieces : null);
+        if (!rawList) {
+            showToast("Invalid backup file format");
+            return;
+        }
+
+        const existingIds = new Set(pieces.map(p => p.id));
+        let importedCount = 0;
+
+        for (const raw of rawList) {
+            if (!raw || typeof raw !== "object") continue;
+            const pages = Array.isArray(raw.pages) && raw.pages.length > 0
+                ? raw.pages
+                : (raw.data ? [raw.data] : []);
+            if (pages.length === 0) continue;
+
+            const id = raw.id || `piece_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+            if (existingIds.has(id)) continue;
+
+            const normalizedPiece = {
+                id,
+                title: (raw.title || "Untitled Piece").toString().trim() || "Untitled Piece",
+                category: VALID_CATEGORIES.includes(raw.category) ? raw.category : "Others",
+                date: raw.date || new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
+                pages
+            };
+            await savePiece(normalizedPiece);
+            existingIds.add(id);
+            importedCount += 1;
+        }
+
+        await loadPieces();
+        if (importedCount > 0) {
+            showToast(`Imported ${importedCount} ${importedCount === 1 ? "piece" : "pieces"}`);
+        } else {
+            showToast("No new pieces to import (duplicates skipped)");
+        }
+    } catch (err) {
+        console.error("Import failed:", err);
+        showToast("Could not import backup file");
+    }
+});
+
+// RENDER IMMEDIATELY WITH EMPTY/CURRENT STATE SO GALLERY IS NEVER BLANK, THEN HYDRATE FROM INDEXEDDB
+function ensureCollectionRendered() {
+    const gallery = document.getElementById("gallery");
+    if (!gallery) return;
+    const section = document.getElementById("collection");
+    if (section) {
+        section.classList.remove("reveal-pending");
+        section.classList.add("visible");
+    }
+    if (!gallery.innerHTML.trim() || pieces.length > 0) {
         renderGallery();
+    }
+    if (pieces.length === 0) {
+        loadPieces();
+    }
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+    renderGallery();
+    loadPieces();
+});
+
+window.addEventListener("load", () => {
+    ensureCollectionRendered();
+});
+
+// Re-check and re-render when returning to the tab, switching windows, or jumping to #collection
+document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+        ensureCollectionRendered();
+    }
+});
+
+window.addEventListener("focus", () => {
+    ensureCollectionRendered();
+});
+
+window.addEventListener("pageshow", (event) => {
+    if (event.persisted) {
+        ensureCollectionRendered();
+    }
+});
+
+window.addEventListener("hashchange", () => {
+    if (window.location.hash === "#collection") {
+        ensureCollectionRendered();
+    }
+});
+
+document.querySelectorAll('a[href="#collection"]').forEach(link => {
+    link.addEventListener("click", () => {
+        setTimeout(() => ensureCollectionRendered(), 60);
     });
 });
 
