@@ -1670,8 +1670,8 @@ function loadPieces(attempt = 1) {
 
                     pieces = (getAll.result || []).map(item => {
                         const normalizedPages = Array.isArray(item.pages) && item.pages.length > 0
-                            ? item.pages
-                            : (item.data ? [item.data] : []);
+                            ? item.pages.filter(p => typeof p === "string" && p.length > 0)
+                            : (typeof item.data === "string" && item.data.length > 0 ? [item.data] : []);
                         return {
                             ...item,
                             pages: normalizedPages
@@ -1680,7 +1680,7 @@ function loadPieces(attempt = 1) {
                     renderGallery();
 
                     if (activePieceId !== null) {
-                        const updated = pieces.find(p => p.id === activePieceId);
+                        const updated = findPieceById(activePieceId);
                         if (updated && updated.pages.length > 0) {
                             if (activePageIndex >= updated.pages.length) {
                                 activePageIndex = updated.pages.length - 1;
@@ -1819,64 +1819,30 @@ document.querySelectorAll(".category").forEach(btn => {
 
 // UPLOAD MODAL & MULTI-PAGE SCORE CREATION
 function openUploadModal(files) {
-    pendingFiles = Array.from(files || []).filter(f => f.type && f.type.startsWith("image/"));
-    if (pendingFiles.length === 0) {
-        showToast("Please select one or more image files");
-        return;
-    }
-
-    const firstName = pendingFiles[0].name.replace(/\.[^/.]+$/, "").replace(/[-_]+/g, " ").trim();
-    document.getElementById("modalFileCount").textContent =
-        `${pendingFiles.length} ${pendingFiles.length === 1 ? "page" : "pages"} selected`;
-    document.getElementById("pieceTitleInput").value = firstName;
-    document.getElementById("pieceCategoryInput").value =
-        VALID_CATEGORIES.includes(currentCategory) ? currentCategory : "Others";
-    document.getElementById("uploadModal").style.display = "flex";
-    setTimeout(() => document.getElementById("pieceTitleInput").focus(), 40);
-}
-
-function closeUploadModal() {
-    document.getElementById("uploadModal").style.display = "none";
-    pendingFiles = [];
-}
-
-async function confirmUpload() {
-    const confirmBtn = document.getElementById("confirmUploadBtn");
-    const titleInput = document.getElementById("pieceTitleInput");
-    const categoryInput = document.getElementById("pieceCategoryInput");
-    const title = (titleInput.value || "").trim() || "Untitled Piece";
-    const category = VALID_CATEGORIES.includes(categoryInput.value) ? categoryInput.value : "Others";
-
-    if (pendingFiles.length === 0) {
-        closeUploadModal();
-        return;
-    }
-
-    confirmBtn.disabled = true;
     try {
-        const pages = await readFilesAsDataUrls(pendingFiles);
-        if (pages.length === 0) {
-            showToast("No valid images could be read");
+        pendingFiles = Array.from(files || []).filter(f => f && f.type && f.type.startsWith("image/"));
+        if (pendingFiles.length === 0) {
+            showToast("Please select one or more image files");
             return;
         }
 
-        const newPiece = {
-            id: `piece_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-            title,
-            category,
-            date: new Date().toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }),
-            pages
-        };
-
-        await savePiece(newPiece);
-        closeUploadModal();
-        await loadPieces();
-        showToast(`Saved "${title}" (${pages.length} ${pages.length === 1 ? "page" : "pages"})`);
+        const firstName = (pendingFiles[0].name || "Untitled Piece")
+            .replace(/\.[^/.]+$/, "")
+            .replace(/[-_]+/g, " ")
+            .trim();
+        document.getElementById("modalFileCount").textContent =
+            `${pendingFiles.length} ${pendingFiles.length === 1 ? "page" : "pages"} selected`;
+        document.getElementById("pieceTitleInput").value = firstName;
+        document.getElementById("pieceCategoryInput").value =
+            VALID_CATEGORIES.includes(currentCategory) ? currentCategory : "Others";
+        document.getElementById("uploadModal").style.display = "flex";
+        setTimeout(() => {
+            const titleEl = document.getElementById("pieceTitleInput");
+            if (titleEl) titleEl.focus();
+        }, 40);
     } catch (err) {
-        console.error("Failed to save sheet music:", err);
-        showToast("Could not save sheet music — check storage or image size");
-    } finally {
-        confirmBtn.disabled = false;
+        console.error("Failed to open upload modal:", err);
+        showToast("Could not open upload dialog");
     }
 }
 
@@ -1890,10 +1856,14 @@ document.getElementById("fileInput").addEventListener("change", function(event) 
 
 // ADD MORE PAGES TO AN EXISTING PIECE
 function triggerAddPages(pieceId) {
-    const target = pieces.find(p => p.id === pieceId);
-    if (!target) return;
-    targetPieceIdForNewPages = pieceId;
+    const target = findPieceById(pieceId);
+    if (!target) {
+        showToast("Piece not found");
+        return;
+    }
+    targetPieceIdForNewPages = target.id;
     const addInput = document.getElementById("addPagesInput");
+    if (!addInput) return;
     addInput.value = "";
     addInput.click();
 }
@@ -1905,8 +1875,11 @@ document.getElementById("addPagesInput").addEventListener("change", async functi
     targetPieceIdForNewPages = null;
 
     if (!pieceId || !files || files.length === 0) return;
-    const piece = pieces.find(p => p.id === pieceId);
-    if (!piece) return;
+    const piece = findPieceById(pieceId);
+    if (!piece) {
+        showToast("Piece no longer exists");
+        return;
+    }
 
     try {
         const newPages = await readFilesAsDataUrls(files);
@@ -1929,14 +1902,20 @@ document.getElementById("addPagesInput").addEventListener("change", async functi
 
 // EDIT PIECE DETAILS MODAL
 function openEditModal(pieceId) {
-    const piece = pieces.find(p => p.id === pieceId);
-    if (!piece) return;
-    editingPieceId = pieceId;
+    const piece = findPieceById(pieceId);
+    if (!piece) {
+        showToast("Piece not found");
+        return;
+    }
+    editingPieceId = piece.id;
     document.getElementById("editTitleInput").value = piece.title || "";
     document.getElementById("editCategoryInput").value =
         VALID_CATEGORIES.includes(piece.category) ? piece.category : "Others";
     document.getElementById("editPieceModal").style.display = "flex";
-    setTimeout(() => document.getElementById("editTitleInput").focus(), 40);
+    setTimeout(() => {
+        const editTitleEl = document.getElementById("editTitleInput");
+        if (editTitleEl) editTitleEl.focus();
+    }, 40);
 }
 
 function closeEditModal() {
@@ -1946,7 +1925,7 @@ function closeEditModal() {
 
 async function savePieceEdits() {
     if (!editingPieceId) return;
-    const piece = pieces.find(p => p.id === editingPieceId);
+    const piece = findPieceById(editingPieceId);
     if (!piece) {
         closeEditModal();
         return;
@@ -1974,20 +1953,20 @@ async function savePieceEdits() {
 
 // DELETE A PIECE FROM INDEXEDDB
 async function deletePiece(pieceId) {
-    const piece = pieces.find(p => p.id === pieceId);
+    const piece = findPieceById(pieceId);
     if (!piece) return;
 
     try {
         await openMusicDatabase().then(database => {
             return new Promise((resolve, reject) => {
                 const transaction = database.transaction("music", "readwrite");
-                transaction.objectStore("music").delete(pieceId);
+                transaction.objectStore("music").delete(piece.id);
                 transaction.oncomplete = () => resolve();
                 transaction.onerror = () => reject(transaction.error);
                 transaction.onabort = () => reject(transaction.error);
             });
         });
-        if (activePieceId === pieceId) {
+        if (activePieceId !== null && String(activePieceId) === String(piece.id)) {
             closePreview();
         }
         await loadPieces();
@@ -2142,21 +2121,53 @@ document.getElementById("searchInput").addEventListener("input", renderGallery);
 let touchStartX = 0;
 let touchStartY = 0;
 
+function findPieceById(pieceId) {
+    if (pieceId === null || pieceId === undefined) return null;
+    return pieces.find(p => String(p.id) === String(pieceId)) || null;
+}
+
 function openPreview(pieceId, startIndex = 0) {
-    activePieceId = pieceId;
-    activePageIndex = startIndex;
+    const piece = findPieceById(pieceId);
+    if (!piece) {
+        showToast("Could not open score — piece not found");
+        return;
+    }
+    const pages = Array.isArray(piece.pages) ? piece.pages : [];
+    if (pages.length === 0) {
+        showToast("This piece has no pages to display");
+        return;
+    }
+
+    activePieceId = piece.id;
+    activePageIndex = Math.max(0, Math.min(startIndex, pages.length - 1));
     document.getElementById("preview").style.display = "flex";
     updatePreviewUI();
 }
 
 function updatePreviewUI() {
-    const piece = pieces.find(p => p.id === activePieceId);
-    if (!piece) return;
+    const piece = findPieceById(activePieceId);
+    if (!piece) {
+        closePreview();
+        return;
+    }
 
-    const total = piece.pages.length;
-    document.getElementById("previewTitle").textContent = piece.title;
-    document.getElementById("previewMeta").textContent = `${piece.category} · Added ${piece.date}`;
-    document.getElementById("previewImage").src = piece.pages[activePageIndex];
+    const pages = Array.isArray(piece.pages) ? piece.pages : [];
+    const total = pages.length;
+    if (total === 0) {
+        closePreview();
+        return;
+    }
+
+    if (activePageIndex < 0 || activePageIndex >= total) {
+        activePageIndex = 0;
+    }
+
+    const metaParts = [piece.category || "Others"];
+    if (piece.date) metaParts.push(`Added ${piece.date}`);
+
+    document.getElementById("previewTitle").textContent = piece.title || "Untitled Piece";
+    document.getElementById("previewMeta").textContent = metaParts.join(" · ");
+    document.getElementById("previewImage").src = pages[activePageIndex];
     document.getElementById("pageIndicator").textContent = `Page ${activePageIndex + 1} of ${total}`;
 
     document.getElementById("prevPageBtn").style.display = total > 1 ? "flex" : "none";
@@ -2165,19 +2176,21 @@ function updatePreviewUI() {
 }
 
 function changePage(step) {
-    const piece = pieces.find(p => p.id === activePieceId);
+    const piece = findPieceById(activePieceId);
     if (!piece) return;
 
-    const total = piece.pages.length;
+    const total = Array.isArray(piece.pages) ? piece.pages.length : 0;
+    if (total <= 1) return;
     activePageIndex = (activePageIndex + step + total) % total;
     updatePreviewUI();
 }
 
 function handleStageTap(event) {
-    const piece = pieces.find(p => p.id === activePieceId);
-    if (!piece || piece.pages.length <= 1) return;
+    const piece = findPieceById(activePieceId);
+    if (!piece || !Array.isArray(piece.pages) || piece.pages.length <= 1) return;
 
     const rect = event.currentTarget.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
     const clickX = event.clientX - rect.left;
     const ratio = clickX / rect.width;
 
@@ -2194,6 +2207,68 @@ previewStage.addEventListener("touchstart", (event) => {
     touchStartX = event.touches[0].clientX;
     touchStartY = event.touches[0].clientY;
 }, { passive: true });
+
+previewStage.addEventListener("touchend", (event) => {
+    if (!event.changedTouches || event.changedTouches.length === 0) return;
+    const piece = findPieceById(activePieceId);
+    if (!piece || !Array.isArray(piece.pages) || piece.pages.length <= 1) return;
+
+    const deltaX = event.changedTouches[0].clientX - touchStartX;
+    const deltaY = event.changedTouches[0].clientY - touchStartY;
+    if (Math.abs(deltaX) > 48 && Math.abs(deltaX) > Math.abs(deltaY) * 1.4) {
+        if (deltaX < 0) {
+            changePage(1);
+        } else {
+            changePage(-1);
+        }
+    }
+}, { passive: true });
+
+async function deleteCurrentPage() {
+    const piece = findPieceById(activePieceId);
+    if (!piece || !Array.isArray(piece.pages) || piece.pages.length <= 1) return;
+
+    try {
+        const updatedPages = piece.pages.slice();
+        updatedPages.splice(activePageIndex, 1);
+        const updatedPiece = { ...piece, pages: updatedPages };
+        await savePiece(updatedPiece);
+        await loadPieces();
+        showToast("Page removed");
+    } catch (err) {
+        console.error("Failed to remove page:", err);
+        showToast("Could not remove page");
+    }
+}
+
+function closePreview() {
+    document.getElementById("preview").style.display = "none";
+    activePieceId = null;
+    activePageIndex = 0;
+}
+
+document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+        if (document.getElementById("preview").style.display === "flex") {
+            closePreview();
+        } else if (document.getElementById("uploadModal").style.display === "flex") {
+            closeUploadModal();
+        } else if (document.getElementById("editPieceModal").style.display === "flex") {
+            closeEditModal();
+        } else if (document.getElementById("contactModal").style.display === "flex") {
+            closeContactModal();
+        }
+        return;
+    }
+
+    if (document.getElementById("preview").style.display === "flex") {
+        if (event.key === "ArrowLeft") {
+            changePage(-1);
+        } else if (event.key === "ArrowRight") {
+            changePage(1);
+        }
+    }
+});
 
 previewStage.addEventListener("touchend", (event) => {
     if (!event.changedTouches || event.changedTouches.length === 0) return;
@@ -2371,8 +2446,7 @@ const fileInput = document.getElementById("fileInput");
 dropArea.addEventListener("drop", event => {
     const droppedFiles = event.dataTransfer && event.dataTransfer.files;
     if (!droppedFiles || droppedFiles.length === 0) return;
-    fileInput.files = droppedFiles;
-    fileInput.dispatchEvent(new Event("change"));
+    openUploadModal(droppedFiles);
 });
 
 loadContactInfo();
