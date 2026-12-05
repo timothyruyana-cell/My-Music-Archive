@@ -1189,7 +1189,7 @@ footer {
     <div class="profile-area">
         <div class="profile-frame">
             <img id="profilePhoto" src="temmus.jpg" alt="Timothy Hansel Y. Ruyana"
-                 onerror="this.src='data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%22260%22 height=%22310%22><rect width=%22100%25%22 height=%22100%25%22 fill=%22%23e2e8f0%22/><text x=%2250%25%22 y=%2250%25%22 font-size=%2264%22 text-anchor=%22middle%22 dy=%22.35em%22>🎼</text></svg>'">
+                 onerror="if (this.dataset.fallbackApplied) return; this.dataset.fallbackApplied = '1'; this.src='data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%22260%22 height=%22310%22><rect width=%22100%25%22 height=%22100%25%22 fill=%22%23e2e8f0%22/><text x=%2250%25%22 y=%2250%25%22 font-size=%2264%22 text-anchor=%22middle%22 dy=%22.35em%22>🎼</text></svg>'">
         </div>
         <label class="change-photo" for="profileInput">✦ Change profile photo</label>
         <input type="file" id="profileInput" accept="image/*" hidden>
@@ -1533,7 +1533,6 @@ function openMusicDatabase(forceFresh = false) {
     }
     if (db) {
         try {
-            // Verify connection is still usable by checking objectStoreNames
             if (db.objectStoreNames && db.objectStoreNames.contains("music")) {
                 return Promise.resolve(db);
             }
@@ -1567,7 +1566,6 @@ function openMusicDatabase(forceFresh = false) {
             reject(err);
         };
 
-        // Guard against stalled IndexedDB open calls on iOS Safari
         const stallTimer = setTimeout(() => {
             finishReject(new Error("IndexedDB open timed out"));
         }, 4500);
@@ -1583,7 +1581,6 @@ function openMusicDatabase(forceFresh = false) {
             };
 
             req.onblocked = function() {
-                // Another tab/connection holds an older version; close stale handle if possible
                 if (db) {
                     try { db.close(); } catch (e) {}
                 }
@@ -1681,7 +1678,6 @@ function loadPieces(attempt = 1) {
                     });
                     renderGallery();
 
-                    // Keep active sheet music reader synchronized if open
                     if (activePieceId !== null) {
                         const updated = pieces.find(p => p.id === activePieceId);
                         if (updated && updated.pages.length > 0) {
@@ -2110,7 +2106,6 @@ window.addEventListener("load", () => {
     ensureCollectionRendered();
 });
 
-// Re-check and re-render when returning to the tab, switching windows, or jumping to #collection
 document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
         ensureCollectionRendered();
@@ -2142,7 +2137,10 @@ document.querySelectorAll('a[href="#collection"]').forEach(link => {
 // LIVE SEARCH INPUT
 document.getElementById("searchInput").addEventListener("input", renderGallery);
 
-// MULTI-PAGE READER / PREVIEW WITH LEFT & RIGHT TAP-TO-TURN
+// MULTI-PAGE READER / PREVIEW WITH LEFT & RIGHT TAP-TO-TURN AND TOUCH SWIPE
+let touchStartX = 0;
+let touchStartY = 0;
+
 function openPreview(pieceId, startIndex = 0) {
     activePieceId = pieceId;
     activePageIndex = startIndex;
@@ -2189,6 +2187,29 @@ function handleStageTap(event) {
     }
 }
 
+const previewStage = document.getElementById("previewStage");
+previewStage.addEventListener("touchstart", (event) => {
+    if (!event.touches || event.touches.length === 0) return;
+    touchStartX = event.touches[0].clientX;
+    touchStartY = event.touches[0].clientY;
+}, { passive: true });
+
+previewStage.addEventListener("touchend", (event) => {
+    if (!event.changedTouches || event.changedTouches.length === 0) return;
+    const piece = pieces.find(p => p.id === activePieceId);
+    if (!piece || piece.pages.length <= 1) return;
+
+    const deltaX = event.changedTouches[0].clientX - touchStartX;
+    const deltaY = event.changedTouches[0].clientY - touchStartY;
+    if (Math.abs(deltaX) > 48 && Math.abs(deltaX) > Math.abs(deltaY) * 1.4) {
+        if (deltaX < 0) {
+            changePage(1);
+        } else {
+            changePage(-1);
+        }
+    }
+}, { passive: true });
+
 async function deleteCurrentPage() {
     const piece = pieces.find(p => p.id === activePieceId);
     if (!piece || piece.pages.length <= 1) return;
@@ -2227,6 +2248,13 @@ const defaultContact = {
     github: "https://github.com/your_username"
 };
 
+function normalizeExternalUrl(rawUrl, fallbackUrl) {
+    const cleaned = (rawUrl || "").trim();
+    if (!cleaned) return fallbackUrl;
+    if (/^https?:\/\//i.test(cleaned)) return cleaned;
+    return `https://${cleaned}`;
+}
+
 function loadContactInfo() {
     let saved = defaultContact;
     try {
@@ -2244,9 +2272,9 @@ function loadContactInfo() {
         emailBox.style.display = "none";
     }
 
-    document.getElementById("instagramLink").href = saved.instagram || defaultContact.instagram;
-    document.getElementById("facebookLink").href = saved.facebook || defaultContact.facebook;
-    document.getElementById("githubLink").href = saved.github || defaultContact.github;
+    document.getElementById("instagramLink").href = normalizeExternalUrl(saved.instagram, defaultContact.instagram);
+    document.getElementById("facebookLink").href = normalizeExternalUrl(saved.facebook, defaultContact.facebook);
+    document.getElementById("githubLink").href = normalizeExternalUrl(saved.github, defaultContact.github);
 }
 
 function openContactModal() {
@@ -2270,9 +2298,9 @@ function closeContactModal() {
 function saveContactInfo() {
     const updated = {
         email: document.getElementById("emailInput").value.trim(),
-        instagram: document.getElementById("instagramInput").value.trim() || defaultContact.instagram,
-        facebook: document.getElementById("facebookInput").value.trim() || defaultContact.facebook,
-        github: document.getElementById("githubInput").value.trim() || defaultContact.github
+        instagram: normalizeExternalUrl(document.getElementById("instagramInput").value, defaultContact.instagram),
+        facebook: normalizeExternalUrl(document.getElementById("facebookInput").value, defaultContact.facebook),
+        github: normalizeExternalUrl(document.getElementById("githubInput").value, defaultContact.github)
     };
     try {
         localStorage.setItem("musicArchiveContact", JSON.stringify(updated));
@@ -2281,8 +2309,6 @@ function saveContactInfo() {
     closeContactModal();
     showToast("Contact links updated");
 }
-
-loadContactInfo();
 
 // KEYBOARD SHORTCUTS FOR MODALS AND SHEET MUSIC READER
 document.addEventListener("keydown", function(event) {
@@ -2310,7 +2336,9 @@ document.getElementById("profileInput").addEventListener("change", function(even
 
     const reader = new FileReader();
     reader.onload = function() {
-        document.getElementById("profilePhoto").src = reader.result;
+        const photoEl = document.getElementById("profilePhoto");
+        delete photoEl.dataset.fallbackApplied;
+        photoEl.src = reader.result;
         try {
             localStorage.setItem("profilePhoto", reader.result);
             showToast("Profile photo updated");
@@ -2324,7 +2352,9 @@ document.getElementById("profileInput").addEventListener("change", function(even
 try {
     const savedPhoto = localStorage.getItem("profilePhoto");
     if (savedPhoto) {
-        document.getElementById("profilePhoto").src = savedPhoto;
+        const photoEl = document.getElementById("profilePhoto");
+        delete photoEl.dataset.fallbackApplied;
+        photoEl.src = savedPhoto;
     }
 } catch (e) {}
 
@@ -2352,6 +2382,8 @@ dropArea.addEventListener("drop", event => {
     fileInput.files = droppedFiles;
     fileInput.dispatchEvent(new Event("change"));
 });
+
+loadContactInfo();
 </script>
 
 </body>
